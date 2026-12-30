@@ -1,0 +1,46 @@
+name: Build Quest app
+on: { push: { branches: [main] }, workflow_dispatch: {} }
+permissions: { contents: write, pages: write, id-token: write }
+concurrency: { group: build, cancel-in-progress: false }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: "${{ steps.pages.outputs.page_url }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - name: Check the repository name
+        run: |
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"; REPO="${GITHUB_REPOSITORY#*/}"
+          [ "${REPO,,}" = "$OWNER.github.io" ] || { echo "::error::Rename this repository to $OWNER.github.io, then run this again."; exit 1; }
+          echo "HOST=$OWNER.github.io" >> "$GITHUB_ENV"
+      - name: Reuse the signing key if there is one
+        uses: actions/cache@v4
+        with: { path: ~/key, key: signing-key-v1 }
+      - name: Make a signing key
+        run: |
+          mkdir -p ~/key; [ -f ~/key/k.p12 ] || { openssl rand -hex 16 > ~/key/pw; keytool -genkeypair -keystore ~/key/k.p12 -storetype PKCS12 -alias android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Hush House" -storepass "$(cat ~/key/pw)"; }
+      - name: Make the Android project
+        run: |
+          (cd app && npm install --no-audit --no-fund && node make.mjs "$HOST" "$GITHUB_RUN_NUMBER" "$RUNNER_TEMP/android")
+          FP=$(keytool -list -v -keystore ~/key/k.p12 -alias android -storepass "$(cat ~/key/pw)" | sed -n 's/.*SHA256: //p' | head -1)
+          mkdir -p site/.well-known
+          printf '[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"%s","sha256_cert_fingerprints":["%s"]}}]' "$(cat "$RUNNER_TEMP/android/package-id.txt")" "$FP" > site/.well-known/assetlinks.json
+          cat site/.well-known/assetlinks.json
+      - name: Build and sign the app
+        run: |
+          cd "$RUNNER_TEMP/android" && chmod +x gradlew && ./gradlew assembleRelease --no-daemon
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1); APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
+          "$BT/zipalign" -f 4 "$APK" aligned.apk
+          "$BT/apksigner" sign --ks ~/key/k.p12 --ks-key-alias android --ks-pass "file:$HOME/key/pw" --out "$GITHUB_WORKSPACE/HushHouse.apk" aligned.apk
+          "$BT/apksigner" verify --print-certs "$GITHUB_WORKSPACE/HushHouse.apk"
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: pages
+        uses: actions/deploy-pages@v4
+      - name: Put the app on the Releases page
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "v$GITHUB_RUN_NUMBER" HushHouse.apk --title "Hush House $GITHUB_RUN_NUMBER" --notes "Install HushHouse.apk on a Quest."
