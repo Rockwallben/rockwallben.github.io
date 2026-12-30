@@ -17,4 +17,4 @@ Here are some ideas to get you started:
 
 ## Hush House
 
-An original VR horror game. The Quest app is on the Releases page.
+An original VR horror game. The Quest app is on the Releases page. Run from the monster, alone or with friends.
