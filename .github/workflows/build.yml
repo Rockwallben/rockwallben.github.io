@@ -1,3 +1,5 @@
+# Every push updates the game online, which also updates installed apps.
+# A new app file is only built when this is started by hand (Actions > Run workflow).
 name: Build Quest app
 on: { push: { branches: [main] }, workflow_dispatch: {} }
 permissions: { contents: write, pages: write, id-token: write }
@@ -18,19 +20,22 @@ jobs:
           [ "${REPO,,}" = "$OWNER.github.io" ] || { echo "::error::Rename this repository to $OWNER.github.io, then run this again."; exit 1; }
           echo "HOST=$OWNER.github.io" >> "$GITHUB_ENV"
       - name: Reuse the signing key if there is one
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/cache@v4
         with: { path: ~/key, key: signing-key-v1 }
       - name: Make a signing key
+        if: github.event_name == 'workflow_dispatch'
         run: |
           mkdir -p ~/key; [ -f ~/key/k.p12 ] || { openssl rand -hex 16 > ~/key/pw; keytool -genkeypair -keystore ~/key/k.p12 -storetype PKCS12 -alias android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Hush House" -storepass "$(cat ~/key/pw)"; }
       - name: Make the Android project
+        if: github.event_name == 'workflow_dispatch'
         run: |
           (cd app && npm install --no-audit --no-fund && node make.mjs "$HOST" "$GITHUB_RUN_NUMBER" "$RUNNER_TEMP/android")
           FP=$(keytool -list -v -keystore ~/key/k.p12 -alias android -storepass "$(cat ~/key/pw)" | sed -n 's/.*SHA256: //p' | head -1)
-          mkdir -p site/.well-known
-          printf '[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"%s","sha256_cert_fingerprints":["%s"]}}]' "$(cat "$RUNNER_TEMP/android/package-id.txt")" "$FP" > site/.well-known/assetlinks.json
+          grep -q "$FP" site/.well-known/assetlinks.json || { echo "::error::The signing key changed. Add $FP to site/.well-known/assetlinks.json first, or the new app will not open."; exit 1; }
           cat site/.well-known/assetlinks.json
       - name: Build and sign the app
+        if: github.event_name == 'workflow_dispatch'
         run: |
           cd "$RUNNER_TEMP/android" && chmod +x gradlew && ./gradlew assembleRelease --no-daemon
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1); APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
@@ -42,5 +47,6 @@ jobs:
       - id: pages
         uses: actions/deploy-pages@v4
       - name: Put the app on the Releases page
+        if: github.event_name == 'workflow_dispatch'
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release create "v$GITHUB_RUN_NUMBER" HushHouse.apk --title "Hush House $GITHUB_RUN_NUMBER" --notes "Install HushHouse.apk on a Quest."
